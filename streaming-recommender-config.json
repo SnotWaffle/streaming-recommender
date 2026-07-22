@@ -1,0 +1,29 @@
+{
+  "model": "claude-sonnet-5",
+  "search_mode": "tmdb",
+  "platforms": [
+    "Netflix",
+    "Prime Video",
+    "Hulu",
+    "Disney+"
+  ],
+  "liked_titles": [
+    { "title": "The Office", "added": "2024-01-01" },
+    { "title": "Breaking Bad", "added": "2024-01-01" },
+    { "title": "Arcane", "added": "2024-01-01" }
+  ],
+  "excluded_titles": [],
+  "to_watch_list": [],
+  "liked_genres": [
+    "comedy",
+    "drama"
+  ],
+  "excluded_genres": [],
+  "result_count": 8,
+  "min_rating": 7.5,
+  "media_type": "both",
+  "liked_titles_limit": 10,
+  "port": 7400,
+  "tmdb_api_key_file": "tmdb-api-key.txt",
+  "omdb_api_key_file": "omdb-api-key.txt"
+}

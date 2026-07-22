@@ -1,0 +1,26 @@
+# --- Secrets: never commit API keys ---
+tmdb-api-key.txt
+omdb-api-key.txt
+anthropic-api-key.txt
+*.key
+
+# --- Local config with your personal viewing data ---
+# The server writes your saved preferences here; it is merged over the tracked
+# streaming-recommender-config.json at load time.
+streaming-recommender-config.local.json
+*.local.json
+
+# Logs
+*.log
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
