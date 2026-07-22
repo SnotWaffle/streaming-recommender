@@ -4,8 +4,6 @@
 import json
 import re
 import subprocess
-import threading
-import uuid
 import urllib.request
 import urllib.parse
 import webbrowser
@@ -14,148 +12,10 @@ from datetime import datetime, timezone
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-try:
-    from playwright.sync_api import sync_playwright
-    PLAYWRIGHT_AVAILABLE = True
-except ImportError:
-    PLAYWRIGHT_AVAILABLE = False
 
 SCRIPT_DIR = Path(__file__).parent
 CONFIG_FILE = SCRIPT_DIR / "streaming-recommender-config.json"
 CONFIG_LOCAL_FILE = SCRIPT_DIR / "streaming-recommender-config.local.json"
-
-# ── Netflix scrape sessions ───────────────────────────────
-# {session_id: {status, titles, error, code_event, verification_code}}
-_scrape_sessions = {}
-
-
-def _extract_show_name(title):
-    """Port of extractShowName() from index.html."""
-    patterns = [
-        r'^(.+?):\s*Season\s+\d+:',
-        r'^(.+?):\s*(?:Final\s+Season|Part\s+\d+|Volume\s+\d+|Chapter\s+\d+|Limited\s+Series|Mini.Series):',
-    ]
-    for p in patterns:
-        m = re.match(p, title, re.IGNORECASE)
-        if m:
-            return m.group(1).strip()
-    colon = title.find(':')
-    return title[:colon].strip() if colon > 0 else title.strip()
-
-
-def _aggregate_shows(entries, min_episodes=3):
-    """Aggregate Netflix viewing history entries into per-show counts."""
-    data = {}
-    for entry in entries:
-        raw_title = entry.get("title", "")
-        if not raw_title:
-            continue
-        # Prefer seriesTitle from API when available (already the show name)
-        series_title = entry.get("seriesTitle")
-        name = series_title.strip() if series_title else _extract_show_name(raw_title)
-        if not name:
-            continue
-        date_ms = entry.get("date")
-        try:
-            date_str = datetime.fromtimestamp(int(date_ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%d") if date_ms else None
-        except (ValueError, TypeError):
-            date_str = None
-        if name not in data:
-            data[name] = {"name": name, "count": 0, "latestDate": None}
-        data[name]["count"] += 1
-        if date_str and (data[name]["latestDate"] is None or date_str > data[name]["latestDate"]):
-            data[name]["latestDate"] = date_str
-    results = [v for v in data.values() if v["count"] >= min_episodes]
-    results.sort(key=lambda x: x["count"], reverse=True)
-    return results
-
-
-def _run_netflix_scrape(session_id, email, password):
-    session = _scrape_sessions[session_id]
-    try:
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled"],
-            )
-            ctx = browser.new_context(
-                user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                viewport={"width": 1280, "height": 800},
-            )
-            page = ctx.new_page()
-
-            # Log in
-            page.goto("https://www.netflix.com/login", wait_until="domcontentloaded")
-            page.wait_for_selector('input[name="userLoginId"], input[type="email"]', timeout=15000)
-            page.fill('input[name="userLoginId"]', email)
-            page.fill('input[name="password"]', password)
-            page.click('button[data-uia="login-submit-button"], button[type="submit"]')
-            page.wait_for_load_state("networkidle", timeout=30000)
-
-            # 2FA check — Netflix may redirect to various verification URLs
-            if any(x in page.url for x in ["emailverification", "mfa", "verification", "twoFactor"]):
-                session["status"] = "verification_required"
-                session["code_event"].wait(timeout=120)
-                code = session.get("verification_code", "")
-                code_field = page.query_selector('[autocomplete="one-time-code"], [data-uia="mfa-form-field"], input[name="code"]')
-                if code_field:
-                    code_field.fill(code)
-                submit = page.query_selector('[data-uia="btn-mfa-submit"], button[type="submit"]')
-                if submit:
-                    submit.click()
-                page.wait_for_load_state("networkidle", timeout=30000)
-
-            if "login" in page.url:
-                raise RuntimeError("Login failed — check your Netflix credentials.")
-
-            # Profile selection: auto-click first profile if on profile picker
-            if "profiles" in page.url or page.query_selector('[data-uia="profile-name"]'):
-                first_profile = page.query_selector('[data-uia="profile-name"]')
-                if first_profile:
-                    first_profile.click()
-                    page.wait_for_load_state("networkidle", timeout=15000)
-
-            # Get BUILD_IDENTIFIER for Shakti API
-            session["status"] = "scraping"
-            page.goto("https://www.netflix.com/viewingactivity", wait_until="networkidle", timeout=30000)
-            build_id = page.evaluate("""
-                (() => {
-                    try { return window.netflix.reactContext.models.serverDef.data.BUILD_IDENTIFIER; } catch(e) {}
-                    const m = document.documentElement.innerHTML.match(/"BUILD_IDENTIFIER":"([^"]+)"/);
-                    return m ? m[1] : null;
-                })()
-            """)
-            if not build_id:
-                raise RuntimeError("Could not retrieve Netflix build identifier.")
-
-            # Paginate through all viewing history
-            entries = []
-            pg = 0
-            while True:
-                url = f"https://www.netflix.com/api/shakti/{build_id}/viewingactivity?pg={pg}&pgSize=100&includeFillerSlates=false"
-                page.goto(url, wait_until="domcontentloaded")
-                try:
-                    data = json.loads(page.inner_text("body"))
-                except Exception:
-                    break
-                batch = data.get("viewedItems", [])
-                if not batch:
-                    break
-                entries.extend(batch)
-                pg += 1
-
-            browser.close()
-
-        session["titles"] = _aggregate_shows(entries)
-        session["status"] = "done"
-    except Exception as exc:
-        session["error"] = str(exc)
-        session["status"] = "error"
-
-
-TMDB_BASE = "https://api.themoviedb.org/3"
-TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w342"
-OMDB_BASE = "http://www.omdbapi.com/"
 
 PROVIDER_IDS = {
     "Netflix": 8,
@@ -249,20 +109,6 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(content)
         elif self.path == "/api/config":
             self.send_json(load_config())
-        elif self.path.startswith("/api/netflix-scrape/"):
-            session_id = self.path.split("/")[3]
-            session = _scrape_sessions.get(session_id)
-            if not session:
-                self.send_json({"error": "Session not found"}, 404)
-                return
-            resp = {"status": session["status"]}
-            if session["status"] == "done":
-                resp["titles"] = session["titles"]
-                del _scrape_sessions[session_id]
-            elif session["status"] == "error":
-                resp["error"] = session.get("error", "Unknown error")
-                del _scrape_sessions[session_id]
-            self.send_json(resp)
         else:
             self.send_response(404)
             self.end_headers()
@@ -302,37 +148,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(results)
             except Exception as e:
                 self.send_json({"error": str(e)}, 500)
-        elif self.path == "/api/netflix-scrape/start":
-            if not PLAYWRIGHT_AVAILABLE:
-                self.send_json({"error": "Playwright not installed on server. Run: pip install playwright && playwright install chromium"}, 503)
-                return
-            body = json.loads(self.read_body())
-            email = body.get("email", "").strip()
-            password = body.get("password", "")
-            if not email or not password:
-                self.send_json({"error": "Email and password are required"}, 400)
-                return
-            session_id = str(uuid.uuid4())
-            _scrape_sessions[session_id] = {
-                "status": "logging_in",
-                "titles": None,
-                "error": None,
-                "code_event": threading.Event(),
-                "verification_code": None,
-            }
-            threading.Thread(target=_run_netflix_scrape, args=(session_id, email, password), daemon=True).start()
-            self.send_json({"session_id": session_id})
-        elif self.path.startswith("/api/netflix-scrape/") and self.path.endswith("/verify"):
-            parts = self.path.split("/")
-            session_id = parts[3]
-            session = _scrape_sessions.get(session_id)
-            if not session:
-                self.send_json({"error": "Session not found"}, 404)
-                return
-            body = json.loads(self.read_body())
-            session["verification_code"] = body.get("code", "").strip()
-            session["code_event"].set()
-            self.send_json({"ok": True})
         else:
             self.send_response(404)
             self.end_headers()

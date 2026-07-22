@@ -27,7 +27,6 @@ using either a fast metadata search or an AI pass that reasons over your taste.
 | TMDB mode + poster art | A free **TMDB API key** — [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api) |
 | Rotten Tomatoes scores (optional) | A free **OMDb API key** — [omdbapi.com/apikey.aspx](https://www.omdbapi.com/apikey.aspx) |
 | Claude AI mode | The [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) (`claude`) installed and authenticated |
-| "Import from Netflix" (optional) | [Playwright](https://playwright.dev/python/) — `pip install playwright && playwright install chromium` |
 
 No keys are bundled with this repo, and the key files below are git-ignored so
 you can't accidentally commit yours.
@@ -74,14 +73,13 @@ control.**
 | `media_type` | `"both"` | `"shows"`, `"movies"`, or `"both"` |
 | `port` | `7400` | Local server port |
 
-## Import from Netflix (optional)
+## Seeding your liked titles from a CSV
 
-There's a helper that logs into **your own** Netflix account with Playwright and
-pulls your viewing history so you can seed "liked titles" quickly. Your
-credentials are entered at runtime and used only to drive that login — they are
-never stored or logged. It's optional and best-effort (it depends on Netflix's
-current page structure). If you don't want it, skip installing Playwright and
-the feature simply reports itself unavailable.
+To fill in "liked titles" quickly, export your own viewing history from your
+streaming service (most let you download it as a CSV) and use **Import CSV** in
+the Liked Titles panel. Parsing happens entirely in your browser — the file is
+never uploaded anywhere — and you pick a minimum-episodes threshold so only
+shows you actually watched get added.
 
 ## What's interesting about it
 
@@ -93,8 +91,8 @@ the feature simply reports itself unavailable.
   tonight without a new subscription.
 - **Keyless-by-default privacy posture.** Secrets live in git-ignored key files
   and personal preferences in a git-ignored local config — the repo stays clean.
-- A dependency-light Python standard-library HTTP server; the only extras are
-  optional (Playwright for the Netflix import).
+- A dependency-light Python standard-library HTTP server — no framework, no
+  build step; recommendations come from TMDB plus an optional Claude pass.
 
 ## License
 
